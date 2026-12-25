@@ -1,1 +1,119 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update --fix-missing
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
+            zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev \
+            lld clang make
+
+      - name: Install Buildozer and Cython
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade buildozer cython==0.29.36 virtualenv setuptools
+
+      - name: Ensure main.py exists
+        run: |
+          if [ ! -f "main.py" ]; then
+            cat << 'EOF' > main.py
+          from kivy.app import App
+          from kivy.uix.label import Label
+
+          class MainApp(App):
+              def build(self):
+                  return Label(text="Excel Processor Ready")
+
+          if __name__ == "__main__":
+              MainApp().run()
+          EOF
+          fi
+
+      - name: Generate clean buildozer.spec
+        run: |
+          rm -f buildozer.spec
+          buildozer init
+          python - << 'EOF'
+          import re
+          from pathlib import Path
+
+          p = Path("buildozer.spec")
+          lines = p.read_text(encoding="utf-8").splitlines()
+
+          updates = {
+              "title": "ExcelProcessor",
+              "package.name": "excelprocessor",
+              "package.domain": "org.example",
+              "source.include_exts": "py,png,jpg,kv,atlas,xlsx,xls,csv",
+              "requirements": "python3,kivy",
+              "android.permissions": "INTERNET,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE",
+              "android.api": "35",
+              "android.minapi": "21",
+              "android.ndk": "27.3.13750724",
+              "android.build_tools_version": "35.0.0",
+              "android.accept_sdk_license": "True",
+          }
+
+          section = ""
+          seen = set()
+          out = []
+
+          for line in lines:
+              m_sec = re.match(r"^\[([^\]]+)\]$", line.strip())
+              if m_sec:
+                  section = m_sec.group(1)
+                  seen = set()
+                  out.append(line)
+                  continue
+
+              m_key = re.match(r"^\s*#?\s*([A-Za-z0-9_.-]+)\s*=", line)
+              if m_key and section == "app":
+                  k = m_key.group(1)
+                  if k in updates:
+                      if k in seen:
+                          continue
+                      seen.add(k)
+                      out.append(f"{k} = {updates[k]}")
+                      continue
+
+              out.append(line)
+
+          p.write_text("\n".join(out) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Build Android APK
+        env:
+          BUILDOZER_WARN_ON_ROOT: "0"
+          JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
+          PATH: /usr/lib/jvm/temurin-17-jdk-amd64/bin:/opt/hostedtoolcache/Python/3.10.22/x64/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        run: buildozer android debug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-apk
+          path: bin/*.apk
+          if-no-files-found: warn
 
